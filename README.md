@@ -233,6 +233,14 @@ Device setup labels can link to `https://costibotez.github.io/hearthbeat/?id=b44
 - The dashboard is meant for the home network. **Do not expose it to the internet with port forwarding** — it uses plain HTTP with a basic password.
 - For the full dashboard and history from anywhere, add **Home Assistant** at the home (a Home Assistant Green or a Raspberry Pi): sensors are discovered under **Settings → Devices & services → ESPHome** — enter the **Home Assistant key** shown in the dashboard under **Settings → Setup** (each sensor creates its own on first start); reach it remotely with **Home Assistant Cloud** or **Tailscale**. Home Assistant also connects to **Amazon Alexa**.
 
+## Four-room touchscreen monitor
+
+The **ESP32-2432S028R with an ST7789 display** can show four Hearthbeat rooms on one screen. Tap a room for its status, pulse, breathing, distance, last seen, and last successful check-in. Swipe or tap **All rooms** in the top bar to return. Readings are shown when the sensor detects presence and has a measurement. The monitor reads the sensors over Wi-Fi using their existing dashboard credentials.
+
+Create a local `hearthbeat-room-monitor.yaml` beside [example-room-monitor.yaml](example-room-monitor.yaml), include the example as a package, and override the four room names and hosts. The example uses the Wi-Fi, dashboard, and OTA credentials in `secrets.yaml`. A room with its own dashboard login can override `username` and `password` in its entry. If the project path contains spaces, set `monitor_build_dir` to a path without spaces. Compile with `esphome compile hearthbeat-room-monitor.yaml` and install over USB with `esphome upload hearthbeat-room-monitor.yaml --device <serial-port>`.
+
+Open `http://hearthbeat-room-monitor.local/rooms` on the home LAN for the password-protected browser view. For remote access, keep a [Tailscale subnet router](https://tailscale.com/docs/features/subnet-routers) online at home and approve a route to the monitor's LAN address. You can advertise a single `/32` route for the monitor. Then connect your phone or computer to Tailscale and open `http://<monitor-lan-ip>/rooms`.
+
 ## Logging readings to a file
 
 Every 10 seconds the sensor writes a CSV line (`time, breaths/min, heart rate, distance cm`) to its log — handy for comparing with a pulse oximeter:

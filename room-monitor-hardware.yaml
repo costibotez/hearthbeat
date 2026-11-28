@@ -1,0 +1,137 @@
+# Shared hardware and dashboard for an ESP32-2432S028R with ST7789 display.
+substitutions:
+  monitor_build_dir: .esphome/build/hearthbeat-room-monitor
+  touch_swap_xy: "true"
+  touch_mirror_x: "false"
+  touch_mirror_y: "false"
+
+esphome:
+  name: hearthbeat-room-monitor
+  friendly_name: Hearthbeat Room Monitor
+  build_path: ${monitor_build_dir}
+  on_boot:
+    priority: 200
+    then:
+      - output.turn_on: panel_backlight
+
+esp32:
+  board: esp32dev
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [hearthbeat_room_monitor]
+
+logger:
+  level: INFO
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+mdns:
+
+web_server:
+  port: 80
+  local: true
+  version: 3
+  ota: false
+  auth:
+    username: !secret web_username
+    password: !secret web_password
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+hearthbeat_room_monitor:
+  id: room_monitor
+  logo: docs/images/logo.svg
+  username: !secret web_username
+  password: !secret web_password
+
+output:
+  - platform: gpio
+    id: panel_backlight
+    pin: GPIO21
+
+spi:
+  - id: display_spi
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+    interface: hardware
+  - id: touch_spi
+    clk_pin: GPIO25
+    mosi_pin: GPIO32
+    miso_pin: GPIO39
+    interface: software
+
+font:
+  - file: "gfonts://DM Sans@650"
+    id: heading_font
+    size: 20
+  - file: "gfonts://DM Sans@500"
+    id: body_font
+    size: 13
+  - file: "gfonts://DM Sans@650"
+    id: metric_font
+    size: 25
+
+image:
+  - file: docs/images/logo.png
+    id: display_logo
+    resize: 28x28
+    type: RGB565
+    transparency: alpha_channel
+
+display:
+  - platform: mipi_spi
+    id: cy_display
+    spi_id: display_spi
+    model: ST7789V
+    dc_pin: GPIO2
+    cs_pin: GPIO15
+    rotation: 90
+    dimensions:
+      width: 240
+      height: 320
+    color_order: bgr
+    invert_colors: false
+    spi_mode: MODE3
+    data_rate: 20MHz
+    buffer_size: 25%
+    update_interval: 1s
+    lambda: id(room_monitor).draw(it, id(heading_font), id(body_font), id(metric_font), id(display_logo));
+
+touchscreen:
+  - platform: xpt2046
+    display: cy_display
+    spi_id: touch_spi
+    cs_pin: GPIO33
+    # Poll the XPT2046 while a finger moves so gestures don't depend on its IRQ.
+    update_interval: 25ms
+    calibration:
+      x_min: 180
+      x_max: 3800
+      y_min: 240
+      y_max: 3860
+    transform:
+      swap_xy: ${touch_swap_xy}
+      mirror_x: ${touch_mirror_x}
+      mirror_y: ${touch_mirror_y}
+    on_touch:
+      - lambda: id(room_monitor).begin_touch(touch.x, touch.y);
+    on_update:
+      - lambda: |-
+          for (const auto &point : touches)
+            if (point.state == touchscreen::STATE_PRESSED || point.state == touchscreen::STATE_UPDATED)
+              id(room_monitor).move_touch(point.x, point.y);
+    on_release:
+      - lambda: |-
+          if (id(room_monitor).end_touch())
+            id(cy_display).update();
