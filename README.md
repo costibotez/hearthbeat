@@ -241,6 +241,10 @@ Create a local `hearthbeat-room-monitor.yaml` beside [example-room-monitor.yaml]
 
 Open `http://hearthbeat-room-monitor.local/rooms` on the home LAN for the password-protected browser view. For remote access, keep a [Tailscale subnet router](https://tailscale.com/docs/features/subnet-routers) online at home and approve a route to the monitor's LAN address. You can advertise a single `/32` route for the monitor. Then connect your phone or computer to Tailscale and open `http://<monitor-lan-ip>/rooms`.
 
+## Pilot home kits
+
+Use the home planner to choose rooms, compare mounting positions and request a pilot kit. The [packing guide](docs/pilot-packing.md) covers the operator queue, firmware, room labels, gateway setup and physical checks. The [Home Assistant handoff](docs/pilot-home-assistant.md) covers Green and encrypted sensor pairing.
+
 ## Logging readings to a file
 
 Every 10 seconds the sensor writes a CSV line (`time, breaths/min, heart rate, distance cm`) to its log — handy for comparing with a pulse oximeter:
