@@ -4,6 +4,7 @@
 # ESPHome build output
 /.esphome/
 /build/
+__pycache__/
 
 # Local logs
 *.csv

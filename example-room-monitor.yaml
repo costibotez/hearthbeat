@@ -1,0 +1,20 @@
+# Four-room example. Set the names and hosts in your local configuration.
+packages:
+  hardware: !include room-monitor-hardware.yaml
+
+substitutions:
+  room_1_name: Living room
+  room_1_host: hearthbeat-living-room.local
+  room_2_name: Bedroom
+  room_2_host: hearthbeat-bedroom.local
+  room_3_name: Bathroom
+  room_3_host: hearthbeat-bathroom.local
+  room_4_name: Kitchen
+  room_4_host: hearthbeat-kitchen.local
+
+hearthbeat_room_monitor:
+  rooms:
+    - {name: "${room_1_name}", host: "${room_1_host}"}
+    - {name: "${room_2_name}", host: "${room_2_host}"}
+    - {name: "${room_3_name}", host: "${room_3_host}"}
+    - {name: "${room_4_name}", host: "${room_4_host}"}
