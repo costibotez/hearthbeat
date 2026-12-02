@@ -39,18 +39,31 @@ ROOM_SCHEMA = cv.Schema(
     }
 )
 
-CONFIG_SCHEMA = cv.Schema(
+def validate_monitor(config):
+    if config["vital_history"] and not config["operations"]:
+        raise cv.Invalid("Vital history requires room operations")
+    if "relay_host" in config and config["relay_host"] not in {
+        room[CONF_HOST] for room in config[CONF_ROOMS]
+    }:
+        raise cv.Invalid("The relay fallback host must match a configured room")
+    return config
+
+
+CONFIG_SCHEMA = cv.All(cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(RoomMonitor),
         cv.Required(CONF_USERNAME): cv.string_strict,
         cv.Required(CONF_PASSWORD): cv.string_strict,
         cv.Required(CONF_LOGO): cv.file_,
+        cv.Optional("relay_host"): room_host,
+        cv.Optional("operations", default=False): cv.boolean,
+        cv.Optional("vital_history", default=False): cv.boolean,
         cv.Optional("kit_id"): cv.All(cv.string_strict, cv.Length(min=1, max=32)),
         cv.Required(CONF_ROOMS): cv.All(
             cv.ensure_list(ROOM_SCHEMA), cv.Length(min=1, max=4), unique_rooms
         ),
     }
-).extend(cv.COMPONENT_SCHEMA)
+).extend(cv.COMPONENT_SCHEMA), validate_monitor)
 
 
 async def to_code(config):
@@ -60,6 +73,10 @@ async def to_code(config):
     cg.add(monitor.set_logo(config[CONF_LOGO].read_text(encoding="utf-8")))
     if "kit_id" in config:
         cg.add(monitor.set_kit_id(config["kit_id"]))
+    if "relay_host" in config:
+        cg.add(monitor.set_relay_host(config["relay_host"]))
+    if config["operations"]:
+        cg.add(monitor.set_operations(True, config["vital_history"]))
     for index, room in enumerate(config[CONF_ROOMS]):
         cg.add(
             monitor.set_room(

@@ -1,0 +1,32 @@
+# Include hearthbeat-generic.yaml and apartment/radar-network.yaml before this package.
+hearthbeat_link:
+  id: bedroom_bridge
+  role: bedroom
+  key: !secret hearthbeat_bridge_key
+  bedroom_mac: !secret hearthbeat_bedroom_mac
+  relays:
+    - !secret hearthbeat_bathroom_mac
+    - !secret hearthbeat_room_2_mac
+    - !secret hearthbeat_kitchen_mac
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          hearthbeat_link::Sample sample;
+          sample.presence_known = id(presence).has_state() && !id(radar_stuck).state;
+          sample.occupied = sample.presence_known && id(presence).state;
+          if (sample.occupied) {
+            sample.pulse = id(heart_avg).has_state() && id(heart_avg).state > 0
+                ? id(heart_avg).state : id(heart).state;
+            sample.breathing = id(breath_avg).has_state() && id(breath_avg).state > 0
+                ? id(breath_avg).state : id(breath).state;
+            sample.distance_cm = id(dist).state;
+          }
+          if (sample.presence_known) {
+            snprintf(sample.summary.data(), sample.summary.size(), "%s", id(status_text).state.c_str());
+            snprintf(sample.last_seen.data(), sample.last_seen.size(), "%s", id(last_seen_text).state.c_str());
+          }
+          id(bedroom_bridge).set_local_sample(sample);
+          const uint32_t age = id(last_radar_ms) == 0 ? hearthbeat_link::UNKNOWN_AGE : millis() - id(last_radar_ms);
+          id(bedroom_bridge).set_source_info({age, App.get_config_hash(), uint32_t(App.get_build_time())});

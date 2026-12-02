@@ -5,6 +5,7 @@
 // through hb_tg::take_result(), which the main loop reads.
 #pragma once
 #include <deque>
+#include <functional>
 #include <string>
 
 #include "esphome/components/json/json_util.h"
@@ -21,6 +22,7 @@ struct Job {
   std::string url;
   std::string body;  // JSON body for POST; empty for GET
   bool is_poll;
+  std::function<void(int)> completed;
 };
 
 static SemaphoreHandle_t lock_ = nullptr;
@@ -69,6 +71,12 @@ static void worker_(void *) {
       client = esp_http_client_init(&cfg);
       if (client == nullptr) {
         ESP_LOGW("telegram", "could not create HTTPS client");
+        if (job.completed) job.completed(0);
+        if (job.is_poll) {
+          xSemaphoreTake(lock_, portMAX_DELAY);
+          poll_pending_ = false;
+          xSemaphoreGive(lock_);
+        }
         vTaskDelay(pdMS_TO_TICKS(5000));
         continue;
       }
@@ -86,6 +94,7 @@ static void worker_(void *) {
     }
     esp_err_t err = esp_http_client_perform(client);
     int status = err == ESP_OK ? esp_http_client_get_status_code(client) : 0;
+    if (job.completed) job.completed(status ? status : -1);
 
     if (err != ESP_OK) {
       // Connection broken (Wi-Fi drop, server closed it): start fresh next time
@@ -107,15 +116,21 @@ static void worker_(void *) {
   }
 }
 
-inline void start_() {
-  if (lock_ != nullptr) return;
+inline bool start_() {
+  if (lock_ != nullptr) return true;
   lock_ = xSemaphoreCreateMutex();
-  // Low priority; TLS needs a roomy stack
-  xTaskCreate(worker_, "telegram", 10240, nullptr, 1, nullptr);
+  if (lock_ == nullptr) return false;
+  // Low priority; TLS needs a roomy stack.
+  if (xTaskCreate(worker_, "telegram", 10240, nullptr, 1, nullptr) != pdPASS) {
+    vSemaphoreDelete(lock_);
+    lock_ = nullptr;
+    return false;
+  }
+  return true;
 }
 
 inline bool enqueue_(Job job) {
-  start_();
+  if (!start_()) return false;
   xSemaphoreTake(lock_, portMAX_DELAY);
   const bool accepted = jobs_.size() < MAX_JOBS;
   if (accepted) {
@@ -127,9 +142,12 @@ inline bool enqueue_(Job job) {
 }
 
 // Queue a POST with a JSON body (sendMessage, setMyCommands, ...)
-inline bool send(const std::string &url, const std::string &json_body) { return enqueue_({url, json_body, false}); }
+inline bool send(const std::string &url, const std::string &json_body, std::function<void(int)> completed = {}) {
+  return enqueue_({url, json_body, false, std::move(completed)});
+}
 
-inline bool send_message(const std::string &token, const std::string &chat, const std::string &message, bool keyboard) {
+inline bool send_message(const std::string &token, const std::string &chat, const std::string &message, bool keyboard,
+                         std::function<void(int)> completed = {}) {
   if (token.empty() || chat.empty()) return false;
   const auto body = esphome::json::build_json([&](JsonObject root) {
     root["chat_id"] = chat;
@@ -144,16 +162,16 @@ inline bool send_message(const std::string &token, const std::string &chat, cons
       markup["is_persistent"] = true;
     }
   });
-  return send("https://api.telegram.org/bot" + token + "/sendMessage", body.c_str());
+  return send("https://api.telegram.org/bot" + token + "/sendMessage", body.c_str(), std::move(completed));
 }
 
 // Queue a getUpdates request, unless one is already waiting
 inline void poll(const std::string &url) {
-  start_();
+  if (!start_()) return;
   xSemaphoreTake(lock_, portMAX_DELAY);
   bool busy = poll_pending_;
   xSemaphoreGive(lock_);
-  if (!busy) enqueue_({url, "", true});
+  if (!busy) enqueue_({url, "", true, {}});
 }
 
 // Take the next getUpdates response, if one has arrived

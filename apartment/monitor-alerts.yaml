@@ -1,0 +1,21 @@
+# Optional. Add after apartment/monitor.yaml in the installed panel profile.
+esphome:
+  includes:
+    - hearthbeat_tg.h
+  on_boot:
+    - priority: 0
+      then:
+        - lambda: |-
+            id(room_monitor).set_alert_sender([](const std::string &room, bool recovered, std::function<void(int)> completed) {
+              if (!wifi::global_wifi_component->is_connected()) return false;
+              return hb_tg::send_message("${apartment_telegram_token}", "${apartment_telegram_chat}",
+                                         "Hearthbeat · " + room + (recovered ? " is back online." : " has been offline for two minutes."),
+                                         false, std::move(completed));
+            });
+
+substitutions:
+  apartment_telegram_token: !secret telegram_bot_token
+  apartment_telegram_chat: !secret telegram_chat_id
+
+http_request:
+  verify_ssl: true
