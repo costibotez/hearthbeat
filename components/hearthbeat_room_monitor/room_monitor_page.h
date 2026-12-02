@@ -35,6 +35,12 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
     }
     .brand { display: flex; align-items: center; gap: .65rem; font-size: 1.14rem; font-weight: 650 }
     .brand img { display: block; width: 2.15rem; height: 2.15rem }
+    footer { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; margin-top: 1.5rem }
+    #language {
+      min-height: 2.5rem; padding: .25rem .5rem; border: 1px solid var(--line);
+      border-radius: .5rem; background: white; color: inherit; font: inherit; font-size: .9rem;
+    }
+    #language-error { margin: 0; color: var(--amber); font-size: .9rem }
     h1 { margin: 0; font-size: clamp(2.5rem, 8vw, 4rem); line-height: 1; letter-spacing: -.06em }
     h1:focus { outline: none }
     .section-heading, .room-heading {
@@ -115,33 +121,71 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
       <p id="connection" role="status">Connecting to rooms</p>
     </header>
     <section id="overview" aria-labelledby="rooms-title">
-      <div class="section-heading"><h1 id="rooms-title" tabindex="-1">All rooms</h1></div>
+      <div class="section-heading"><h1 id="rooms-title" tabindex="-1" data-text="rooms">All rooms</h1></div>
       <div id="rooms"></div>
     </section>
     <section id="detail" aria-labelledby="room-title" hidden>
-      <a id="all-rooms" href="#">All rooms</a>
+      <a id="all-rooms" href="#" data-text="rooms">All rooms</a>
       <div class="room-heading">
         <h1 id="room-title" tabindex="-1"></h1><span id="room-state" class="state"></span>
       </div>
       <dl id="detail-readings"></dl>
       <dl class="room-info">
-        <div><dt>Sensor status</dt><dd id="room-summary"></dd></div>
-        <div><dt>Last seen</dt><dd id="room-last-seen"></dd></div>
-        <div><dt>Last check-in</dt><dd id="room-check-in"></dd></div>
+        <div><dt data-text="status">Sensor status</dt><dd id="room-summary"></dd></div>
+        <div><dt data-text="lastSeen">Last seen</dt><dd id="room-last-seen"></dd></div>
+        <div><dt data-text="checkIn">Last check-in</dt><dd id="room-check-in"></dd></div>
       </dl>
-      <p class="estimate">Pulse, breathing, and distance are radar estimates.</p>
+      <p class="estimate" data-text="estimate">Pulse, breathing, and distance are radar estimates.</p>
     </section>
+    <footer>
+      <select id="language" aria-label="Language" disabled>
+        <option value="en" lang="en">English</option>
+        <option value="ro" lang="ro">Română</option>
+      </select>
+      <p id="language-error" role="status" hidden></p>
+    </footer>
     <noscript>Enable JavaScript to view live room status.</noscript>
   </main>
   <script>
     const byId = id => document.getElementById(id);
     const cards = [];
+    const strings = {
+      en: {
+        language: 'Language', rooms: 'All rooms', status: 'Sensor status', lastSeen: 'Last seen',
+        checkIn: 'Last check-in', estimate: 'Pulse, breathing, and distance are radar estimates.',
+        pulse: 'Pulse', breathing: 'Breathing', distance: 'Distance', bpm: 'bpm', breaths: 'breaths/min',
+        checked: 'Checked in', reconnecting: 'Reconnecting · showing last update', waiting: 'Waiting for monitor',
+        languageError: 'Could not change the language. Try again.',
+        online: (count, total) => count + ' of ' + total + ' online'
+      },
+      ro: {
+        language: 'Limbă', rooms: 'Toate camerele', status: 'Stare senzor', lastSeen: 'Ultima prezență',
+        checkIn: 'Ultimul răspuns', estimate: 'Pulsul, respirația și distanța sunt estimate de radar.',
+        pulse: 'Puls', breathing: 'Respirație', distance: 'Distanță', bpm: 'bătăi/min', breaths: 'resp./min',
+        checked: 'Ultimul răspuns', reconnecting: 'Reconectare · ultima actualizare', waiting: 'Se așteaptă monitorul',
+        languageError: 'Limba nu a putut fi schimbată. Încearcă din nou.',
+        online: (count, total) => count + ' din ' + total + ' active'
+      }
+    };
     const metrics = [
-      {key: 'pulse', label: 'Pulse', unit: 'bpm', decimals: 0},
-      {key: 'breathing', label: 'Breathing', unit: 'breaths/min', decimals: 0},
-      {key: 'distance', label: 'Distance', unit: 'm', decimals: 1}
+      {key: 'pulse', unit: 'bpm', decimals: 0},
+      {key: 'breathing', unit: 'breaths', decimals: 0},
+      {key: 'distance', unit: 'm', decimals: 1}
     ];
     let rooms = [];
+    let language = 'en';
+    let savingLanguage = false;
+    let refreshTimer;
+    const t = key => strings[language][key];
+
+    function applyLanguage(value) {
+      language = value === 'ro' ? 'ro' : 'en';
+      document.documentElement.lang = language;
+      document.title = language === 'ro' ? 'Camere Hearthbeat' : 'Hearthbeat rooms';
+      byId('language').value = language;
+      byId('language').setAttribute('aria-label', t('language'));
+      for (const node of document.querySelectorAll('[data-text]')) node.textContent = t(node.dataset.text);
+    }
 
     function element(tag, className, text) {
       const node = document.createElement(tag);
@@ -155,23 +199,28 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
         const group = element('div', cardClass);
         group.dataset.metric = metric.key;
         const amount = element('span', 'value');
-        const unit = element('span', 'unit', metric.unit);
+        const unit = element('span', 'unit');
+        const label = element('dt');
         const value = element('dd');
         value.append(amount, ' ', unit);
-        group.append(element('dt', '', metric.label), value);
+        group.append(label, value);
         container.append(group);
-        return {metric, amount, unit, group};
+        return {metric, amount, unit, label, group};
       });
     }
 
     const detailMetrics = metricFields(byId('detail-readings'), 'reading');
 
     function updateMetrics(fields, room) {
-      for (const {metric, amount, unit, group} of fields) {
+      for (const {metric, amount, unit, label, group} of fields) {
         group.hidden = room.sleepReadings === false && metric.key !== "distance";
         const value = room[metric.key];
         const valid = Number.isFinite(value) && value > 0;
-        amount.textContent = valid ? value.toFixed(metric.decimals) : '—';
+        label.textContent = t(metric.key);
+        amount.textContent = valid ? value.toLocaleString(language, {
+          minimumFractionDigits: metric.decimals, maximumFractionDigits: metric.decimals
+        }) : '—';
+        unit.textContent = t(metric.unit) || metric.unit;
         unit.hidden = !valid;
       }
     }
@@ -193,7 +242,7 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
     }
 
     function updateState(state, room) {
-      state.textContent = room.status;
+      state.textContent = (room.display || room).status;
       state.dataset.state = room.online ? (room.occupied ? 'occupied' : 'empty') : 'offline';
     }
 
@@ -203,42 +252,73 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
       byId('overview').hidden = Boolean(room);
       byId('detail').hidden = !room;
       if (room) {
-        byId('room-title').textContent = room.name;
+        const display = room.display || room;
+        byId('room-title').textContent = display.name || room.name;
         updateState(byId('room-state'), room);
         updateMetrics(detailMetrics, room);
-        byId('room-summary').textContent = room.help || room.summary || room.status;
-        byId('room-last-seen').textContent = room.lastSeen || '—';
-        byId('room-check-in').textContent = room.checkIn;
+        byId('room-summary').textContent = display.help || display.summary || display.status;
+        byId('room-last-seen').textContent = display.lastSeen || '—';
+        byId('room-check-in').textContent = display.checkIn;
       }
       if (focus) byId(room ? 'room-title' : 'rooms-title').focus();
     }
 
     async function refresh() {
+      clearTimeout(refreshTimer);
       const connection = byId('connection');
       try {
         const response = await fetch('/rooms/data', {cache: 'no-store', signal: AbortSignal.timeout(4500)});
         if (!response.ok) throw new Error('Room status unavailable');
-        ({rooms} = await response.json());
+        const data = await response.json();
+        if (savingLanguage) return;
+        rooms = data.rooms;
+        applyLanguage(data.language);
+        byId('language').disabled = false;
         const online = rooms.filter(room => room.online).length;
-        const message = online + ' of ' + rooms.length + ' online';
+        const message = t('online')(online, rooms.length);
         if (connection.textContent !== message) connection.textContent = message;
         connection.dataset.signal = online === rooms.length ? 'online' : 'partial';
         rooms.forEach((room, index) => {
           const fields = cards[index] || (cards[index] = createRoom(index));
-          fields.name.textContent = room.name;
+          const display = room.display || room;
+          fields.name.textContent = display.name || room.name;
           updateState(fields.state, room);
           updateMetrics(fields.readings, room);
-          fields.age.textContent = room.help || (room.checkIn === 'No check-in yet' ? room.checkIn : 'Checked in ' + room.checkIn.toLowerCase());
+          fields.age.textContent = display.help || (room.checkIn === 'No check-in yet' ? display.checkIn :
+            t('checked') + (language === 'ro' ? ': ' : ' ') + display.checkIn.toLocaleLowerCase(language));
         });
         renderRoute();
       } catch {
         connection.dataset.signal = 'waiting';
-        const message = cards.length ? 'Reconnecting · showing last update' : 'Waiting for monitor';
+        const message = cards.length ? t('reconnecting') : t('waiting');
         if (connection.textContent !== message) connection.textContent = message;
       } finally {
-        setTimeout(refresh, 5000);
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(refresh, 5000);
       }
     }
+    byId('language').addEventListener('change', async (event) => {
+      const control = event.currentTarget;
+      const error = byId('language-error');
+      control.disabled = true;
+      error.hidden = true;
+      savingLanguage = true;
+      try {
+        const response = await fetch('/rooms/language', {
+          method: 'POST', body: new URLSearchParams({language: control.value}),
+          headers: {'X-Hearthbeat-Setup': '1'}, signal: AbortSignal.timeout(4500)
+        });
+        if (!response.ok) throw new Error('Could not change language');
+      } catch {
+        control.value = language;
+        error.textContent = t('languageError');
+        error.hidden = false;
+      } finally {
+        savingLanguage = false;
+        control.disabled = false;
+        refresh();
+      }
+    });
     addEventListener('hashchange', () => renderRoute(true));
     refresh();
   </script>

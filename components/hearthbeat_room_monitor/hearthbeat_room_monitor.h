@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -65,19 +66,22 @@ class RoomMonitor final : public Component, public AsyncWebHandler {
   static std::string read_text(const Room &room, const std::string &address, const char *path);
   static std::optional<float> read_metric(const Room &room, const std::string &address, const char *path,
                                           const char *fallback = nullptr);
-  static const char *label(const Status &status);
-  static const char *guidance(Connection connection);
+  static const char *label(const Status &status, bool romanian = false);
+  static const char *guidance(Connection connection, bool romanian = false);
+  void load_language();
+  bool save_language(bool romanian);
   std::string room_name(size_t index);
   void load_names();
   bool save_name();
   bool edit_key();
   void draw_editor(display::Display &screen, display::BaseFont *heading, display::BaseFont *body);
-  static std::string check_in(const Status &status, uint64_t now);
+  static std::string check_in(const Status &status, uint64_t now, bool romanian = false);
   std::array<Status, ROOM_COUNT> snapshot();
 
   std::array<Room, ROOM_COUNT> rooms_{};
   std::array<Status, ROOM_COUNT> status_{};
   std::mutex lock_;
+  std::atomic<bool> romanian_{false};
   size_t room_count_{0};
   std::string kit_id_;
   std::array<std::string, ROOM_COUNT> aliases_{};
@@ -90,6 +94,8 @@ class RoomMonitor final : public Component, public AsyncWebHandler {
   int touch_x_{0};
   int touch_y_{0};
   int touch_travel_{0};
+  int vertical_travel_{0};
+  std::optional<bool> language_swipe_;
   const char *logo_{nullptr};
 };
 

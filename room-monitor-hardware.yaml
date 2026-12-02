@@ -75,9 +75,13 @@ font:
   - file: "gfonts://DM Sans@650"
     id: heading_font
     size: 20
+    glyphsets: [GF_Latin_Kernel]
+    glyphs: "ĂÂÎȘȚăâîșț"
   - file: "gfonts://DM Sans@500"
     id: body_font
     size: 13
+    glyphsets: [GF_Latin_Kernel]
+    glyphs: "ĂÂÎȘȚăâîșț"
   - file: "gfonts://DM Sans@650"
     id: metric_font
     size: 25
@@ -114,7 +118,8 @@ touchscreen:
     spi_id: touch_spi
     cs_pin: GPIO33
     # Poll the XPT2046 while a finger moves so gestures don't depend on its IRQ.
-    update_interval: 25ms
+    update_interval: 20ms
+    threshold: 300
     calibration:
       x_min: 180
       x_max: 3800
