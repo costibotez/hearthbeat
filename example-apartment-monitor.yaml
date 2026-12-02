@@ -1,0 +1,12 @@
+# In your local copy, change the panel include to your installed configuration.
+packages:
+  panel: !include example-room-monitor.yaml
+  bridge: !include apartment/monitor.yaml
+  # alerts: !include apartment/monitor-alerts.yaml
+
+time:
+  - platform: sntp
+
+# Optional. Occupancy and connection history are always enabled in the apartment.
+# hearthbeat_room_monitor:
+#   vital_history: true

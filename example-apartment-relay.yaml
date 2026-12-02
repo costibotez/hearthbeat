@@ -1,0 +1,7 @@
+substitutions:
+  apartment_manifest_url: !secret hearthbeat_relay_manifest_url
+
+packages:
+  radar: !include hearthbeat-generic.yaml
+  network: !include apartment/radar-network.yaml
+  relay: !include apartment/relay.yaml

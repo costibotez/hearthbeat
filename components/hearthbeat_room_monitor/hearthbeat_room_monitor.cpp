@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string_view>
 #include <utility>
 
@@ -167,8 +168,45 @@ void RoomMonitor::set_room(unsigned index, const char *name, const char *host,
   room_count_ = std::max(room_count_, size_t(index + 1));
 }
 
+void RoomMonitor::set_relay_sample(const char *relay, const char *relay_host, uint32_t relay_ip,
+                                   bool presence_known, bool occupied, float pulse, float breathing, float distance_cm, const char *summary, const char *last_seen,
+                                   uint32_t age_ms, uint32_t ttl_ms) {
+  const uint64_t now = now_ms();
+  if (age_ms >= ttl_ms)
+    return;
+  Status next;
+  next.connection = presence_known ? Connection::ONLINE : Connection::UNAVAILABLE;
+  next.cause = presence_known ? Cause::NONE : Cause::RADAR;
+  next.checked_at = now >= age_ms ? now - age_ms : 1;
+  next.heartbeat_at = now;
+  next.occupied = presence_known && occupied;
+  next.relay = relay;
+  next.summary = summary;
+  next.last_seen = last_seen;
+  if (next.occupied) {
+    if (std::isfinite(pulse) && pulse > 0)
+      next.pulse = pulse;
+    if (std::isfinite(breathing) && breathing > 0)
+      next.breathing = breathing;
+    if (std::isfinite(distance_cm) && distance_cm >= 0)
+      next.distance = distance_cm / 100.0f;
+  }
+  std::lock_guard<std::mutex> guard(lock_);
+  for (size_t index = 0; index < room_count_; ++index) {
+    if (rooms_[index].host == relay_host) {
+      relay_addresses_[index] = {relay_ip, now + ttl_ms - age_ms};
+      break;
+    }
+  }
+  if (now >= relay_expires_at_ || next.checked_at >= relay_status_.checked_at) {
+    relay_status_ = std::move(next);
+    relay_expires_at_ = now + ttl_ms - age_ms;
+  }
+}
+
 void RoomMonitor::setup() {
   load_language();
+  load_operations();
   if (!kit_id_.empty())
     load_names();
   web_server_base::global_web_server_base->add_handler(this);
@@ -196,14 +234,24 @@ void RoomMonitor::poll_room(size_t index) {
   const Room &room = rooms_[index];
   Status updated;
   updated.connection = Connection::OFFLINE;
+  updated.cause = Cause::DNS;
+  std::string operations_address;
+  ip4_addr_t online_address{};
   if (wifi::global_wifi_component->is_connected()) {
-    const std::string address = resolve(room.host);
+    std::string address = relay_address(index);
+    if (address.empty())
+      address = resolve(room.host);
     if (!address.empty()) {
+      updated.cause = Cause::HTTP;
       const Reply presence = get(room, address, "/binary_sensor/Presence");
+      if (presence.code == 200)
+        updated.heartbeat_at = now_ms();
       if (presence.code == 401 || presence.code == 403) {
         updated.connection = Connection::LOGIN_REQUIRED;
+        updated.cause = Cause::LOGIN;
       } else if (presence.code > 0) {
         updated.connection = Connection::UNAVAILABLE;
+        updated.cause = presence.code == 200 ? Cause::RADAR : Cause::HTTP;
         if (presence.code == 200 && json::parse_json(presence.body, [&](JsonObject body) {
               if (!body["value"].is<bool>())
                 return false;
@@ -211,6 +259,10 @@ void RoomMonitor::poll_room(size_t index) {
               return true;
             })) {
           updated.connection = Connection::ONLINE;
+          updated.cause = Cause::NONE;
+          if (operations_)
+            operations_address = address;
+          ip4addr_aton(address.c_str(), &online_address);
           updated.checked_at = now_ms();
           updated.summary = read_text(room, address, "/text_sensor/Status");
           updated.last_seen = read_text(room, address, "/text_sensor/Last%20seen");
@@ -230,13 +282,42 @@ void RoomMonitor::poll_room(size_t index) {
     }
   }
 
-  if (!wifi::global_wifi_component->is_connected())
+  if (!wifi::global_wifi_component->is_connected()) {
     updated.connection = Connection::NO_WIFI;
+    updated.cause = Cause::WIFI;
+  }
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (updated.connection == Connection::ONLINE && online_address.addr != 0)
+      room_addresses_[index] = {online_address.addr, now_ms() + 60000};
+    if (updated.checked_at == 0)
+      updated.checked_at = status_[index].checked_at;
+    if (updated.heartbeat_at == 0)
+      updated.heartbeat_at = status_[index].heartbeat_at;
+    status_[index] = std::move(updated);
+  }
+  if (!operations_address.empty() && wifi::global_wifi_component->is_connected())
+    probe_operations(index, room, operations_address, now_ms());
+}
 
+uint32_t RoomMonitor::room_lan_ip(const char *host) {
   std::lock_guard<std::mutex> guard(lock_);
-  if (updated.checked_at == 0)
-    updated.checked_at = status_[index].checked_at;
-  status_[index] = std::move(updated);
+  for (size_t index = 0; index < room_count_; ++index) {
+    if (rooms_[index].host == host && now_ms() < room_addresses_[index].expires_at)
+      return room_addresses_[index].ip;
+  }
+  return 0;
+}
+
+std::string RoomMonitor::relay_address(size_t index) {
+  std::lock_guard<std::mutex> guard(lock_);
+  const auto &relay = relay_addresses_[index];
+  if (relay.ip == 0 || now_ms() >= relay.expires_at)
+    return {};
+  const ip4_addr_t address{relay.ip};
+  char ip[16];
+  std::snprintf(ip, sizeof(ip), IPSTR, IP2STR(&address));
+  return ip;
 }
 
 std::string RoomMonitor::resolve(const std::string &host) {
@@ -316,7 +397,32 @@ std::optional<float> RoomMonitor::read_metric(const Room &room, const std::strin
 
 std::array<RoomMonitor::Status, RoomMonitor::ROOM_COUNT> RoomMonitor::snapshot() {
   std::lock_guard<std::mutex> guard(lock_);
-  return status_;
+  auto result = status_;
+  if (relay_host_.empty())
+    return result;
+  for (size_t index = 0; index < room_count_; ++index) {
+    auto &room_status = result[index];
+    if (rooms_[index].host != relay_host_ || room_status.connection == Connection::ONLINE ||
+        room_status.connection == Connection::NO_WIFI)
+      continue;
+    if (now_ms() < relay_expires_at_) {
+      const auto direct_cause = room_status.cause;
+      room_status = relay_status_;
+      if (room_status.cause == Cause::NONE)
+        room_status.cause = direct_cause;
+      if (!rooms_[index].sleep_readings) {
+        room_status.pulse.reset();
+        room_status.breathing.reset();
+      }
+    } else {
+      if (relay_status_.checked_at >= room_status.checked_at && relay_status_.checked_at != 0)
+        room_status.cause = Cause::RELAY_EXPIRED;
+      room_status.checked_at = std::max(room_status.checked_at, relay_status_.checked_at);
+      room_status.heartbeat_at = std::max(room_status.heartbeat_at, relay_status_.heartbeat_at);
+    }
+    break;
+  }
+  return result;
 }
 
 const char *RoomMonitor::label(const Status &status, bool romanian) {
@@ -490,6 +596,59 @@ std::string RoomMonitor::check_in(const Status &status, uint64_t now, bool roman
   return std::to_string(seconds / 3600) + " hr ago";
 }
 
+void RoomMonitor::draw_diagnostics(display::Display &screen, display::BaseFont *heading, display::BaseFont *body) {
+  const size_t room = selected_;
+  const bool ro = romanian_;
+  const auto status = snapshot()[room];
+  const auto name = room_name(room);
+  const auto current = now_ms();
+  std::string build;
+  uint64_t radar = 0;
+  int signal = 0;
+  {
+    std::lock_guard<std::mutex> guard(lock_);
+    build = operations_->firmware[room].build.data();
+    radar = operations_->radar_at[room];
+    signal = operations_->rssi[room];
+    if (status.relay) {
+      signal = 0;
+      radar = 0;
+      for (const auto &relay : operations_->relays) {
+        if (relay.name && std::strcmp(relay.name, status.relay) == 0) {
+          if (relay.heartbeat_age < 20000)
+            signal = relay.rssi;
+          if (relay.radar_age != UINT32_MAX && current > relay.radar_age)
+            radar = current - relay.radar_age;
+        }
+      }
+    }
+  }
+  screen.filled_rectangle(0, 0, 320, BACK_HEIGHT - 1, CARD);
+  screen.horizontal_line(0, BACK_HEIGHT - 1, 320, BORDER);
+  screen.print(12, 17, body, TEAL, localized(ro, "‹ Back to room", "‹ Înapoi la cameră"));
+  screen.start_clipping(12, 54, 308, 83);
+  screen.print(12, 54, heading, INK, (ro ? translated_room_name(name) : name).c_str());
+  screen.end_clipping();
+  const auto row = [&](int y, const char *label, const char *value) {
+    screen.print(12, y, body, MUTED, label);
+    screen.print(308, y, body, INK, display::TextAlign::TOP_RIGHT, value);
+  };
+  row(93, localized(ro, "Connection", "Conexiune"), status.relay ? status.relay :
+      status.connection == Connection::ONLINE ? "Wi-Fi" : label(status, ro));
+  row(116, localized(ro, "Last check-in", "Ultimul răspuns"), check_in(status, current, ro).c_str());
+  char formatted[32];
+  if (radar > 0 && current >= radar) std::snprintf(formatted, sizeof(formatted), "%lu s", (unsigned long)((current-radar)/1000));
+  else std::snprintf(formatted, sizeof(formatted), "—");
+  row(139, localized(ro, "Radar reading", "Citire radar"), formatted);
+  if (signal) std::snprintf(formatted, sizeof(formatted), "%d dBm", signal);
+  else std::snprintf(formatted, sizeof(formatted), "—");
+  row(162, localized(ro, "Wi-Fi signal", "Semnal Wi-Fi"), formatted);
+  screen.print(12, 185, body, MUTED, localized(ro, "Firmware", "Firmware"));
+  screen.start_clipping(12, 203, 308, 223);
+  screen.print(12, 205, body, INK, build.empty() ? "—" : build.c_str());
+  screen.end_clipping();
+}
+
 void RoomMonitor::draw(display::Display &screen, display::BaseFont *heading, display::BaseFont *body,
                        display::BaseFont *number, display::BaseImage *logo) {
   const auto latest = snapshot();
@@ -498,6 +657,10 @@ void RoomMonitor::draw(display::Display &screen, display::BaseFont *heading, dis
   screen.fill(BACKGROUND);
   if (editing_) {
     draw_editor(screen, heading, body);
+    return;
+  }
+  if (selected_ >= 0 && diagnostics_) {
+    draw_diagnostics(screen, heading, body);
     return;
   }
   if (selected_ >= 0) {
@@ -557,7 +720,12 @@ void RoomMonitor::draw(display::Display &screen, display::BaseFont *heading, dis
     screen.print(12, 199, body, MUTED, localized(ro, "Last seen", "Ultima prezență"));
     screen.print(308, 199, body, INK, display::TextAlign::TOP_RIGHT,
                  current.last_seen.empty() ? "-" : (ro ? translated_last_seen(current.last_seen) : current.last_seen).c_str());
-    screen.print(12, 218, body, MUTED, localized(ro, "Last check-in", "Ultimul răspuns"));
+    if (current.relay != nullptr)
+      screen.printf(12, 218, body, operations_ ? TEAL : MUTED, "ESP-NOW · %s", current.relay);
+    else
+      screen.print(12, 218, body, operations_ ? TEAL : MUTED,
+                   operations_ ? localized(ro, "Diagnostics ›", "Diagnostic ›") :
+                                 localized(ro, "Last check-in", "Ultimul răspuns"));
     screen.print(308, 218, body, INK, display::TextAlign::TOP_RIGHT, check_in(current, now, ro).c_str());
     return;
   }
@@ -638,6 +806,17 @@ bool RoomMonitor::end_touch() {
     save_error_ = false;
     return true;
   }
+  if (diagnostics_) {
+    if (touch_travel_ >= SWIPE_TRAVEL || back_area(touch_x_, touch_y_)) {
+      diagnostics_ = false;
+      return true;
+    }
+    return false;
+  }
+  if (operations_ && selected_ >= 0 && touch_travel_ <= TAP_TRAVEL && touch_x_ < 195 && touch_y_ >= 213) {
+    diagnostics_ = true;
+    return true;
+  }
   const int next = navigate(selected_, touch_x_, touch_y_, touch_travel_);
   ESP_LOGI(TAG, "Touch released at origin (%d, %d), travelled %d px", touch_x_, touch_y_, touch_travel_);
   if (next == selected_ || next >= int(room_count_))
@@ -653,8 +832,10 @@ bool RoomMonitor::end_touch() {
 bool RoomMonitor::canHandle(AsyncWebServerRequest *request) const {
   char path[AsyncWebServerRequest::URL_BUF_SIZE];
   const auto url = request->url_to(path);
-  if (request->method() == HTTP_POST) return url == "/rooms/language";
-  return request->method() == HTTP_GET && (url == "/rooms" || url == "/rooms/data" || url == "/rooms/logo.svg");
+  if (request->method() == HTTP_POST)
+    return url == "/rooms/language" || (operations_ && url == "/rooms/clock");
+  return request->method() == HTTP_GET && (url == "/rooms" || url == "/rooms/data" || url == "/rooms/logo.svg" ||
+      (operations_ && (url == "/rooms/operations" || url == "/rooms/history")));
 }
 
 void RoomMonitor::handleRequest(AsyncWebServerRequest *request) {
@@ -664,14 +845,26 @@ void RoomMonitor::handleRequest(AsyncWebServerRequest *request) {
     request->send(200, "text/html; charset=utf-8", ROOM_MONITOR_PAGE);
     return;
   }
+  if (url == "/rooms/operations") {
+    read_operations(request);
+    return;
+  }
+  if (url == "/rooms/history") {
+    read_history(request);
+    return;
+  }
   if (url == "/rooms/logo.svg") {
     request->send(200, "image/svg+xml", logo_);
     return;
   }
-  if (url == "/rooms/language") {
+  if (url == "/rooms/language" || url == "/rooms/clock") {
     if (request->get_header("X-Hearthbeat-Setup").value_or("") != "1" ||
         request->get_header("Sec-Fetch-Site").value_or("") == "cross-site") {
       request->send(409);
+      return;
+    }
+    if (url == "/rooms/clock") {
+      set_history_clock(request);
       return;
     }
     const auto language = request->arg("language");
@@ -683,12 +876,17 @@ void RoomMonitor::handleRequest(AsyncWebServerRequest *request) {
     return;
   }
 
+  send_room_data(request);
+}
+
+void RoomMonitor::send_room_data(AsyncWebServerRequest *request) {
   const auto latest = snapshot();
   const auto now = now_ms();
   const bool ro = romanian_;
   const auto data = json::build_json([&](JsonObject root) {
     if (!kit_id_.empty()) root["kitId"] = kit_id_;
     root["language"] = ro ? "ro" : "en";
+    if (operations_) root["operations"] = true;
     auto rooms = root["rooms"].to<JsonArray>();
     for (size_t index = 0; index < room_count_; ++index) {
       const auto &current = latest[index];
@@ -701,6 +899,12 @@ void RoomMonitor::handleRequest(AsyncWebServerRequest *request) {
       room["online"] = current.connection == Connection::ONLINE;
       room["occupied"] = current.connection == Connection::ONLINE && current.occupied;
       room["status"] = label(current);
+      if (rooms_[index].host == relay_host_) {
+        room["transport"] = current.relay != nullptr ? "esp-now" :
+                            current.connection == Connection::ONLINE ? "wifi" : "unavailable";
+        if (current.relay != nullptr)
+          room["relay"] = current.relay;
+      }
       room["checkIn"] = check_in(current, now);
       room["summary"] = current.summary;
       room["lastSeen"] = current.last_seen;

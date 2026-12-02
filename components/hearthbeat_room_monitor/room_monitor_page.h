@@ -26,6 +26,17 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
     }
     * { box-sizing: border-box }
     [hidden] { display: none !important }
+    .ops-panel { margin: 20px 0; padding: 16px; border-radius: 12px; background: #fff; }
+    .ops-scroll { overflow-x: auto; }
+    .ops-panel table { width: 100%; border-collapse: collapse; text-align: left; }
+    .ops-panel th, .ops-panel td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); }
+    .ops-panel td:first-child { font-weight: 600; }
+    .ops-history { display: grid; grid-template-columns: repeat(24, minmax(5px, 1fr)); gap: 3px; margin: 12px 0; }
+    .ops-history span { height: 24px; border-radius: 3px; background: #e6eaef; }
+    .ops-history span[data-state="outage"] { background: #d98e2a; }
+    .ops-history span[data-state="occupied"] { background: #287e6c; }
+    .ops-history span[data-state="empty"] { background: #82a2c2; }
+    .ops-select { display: inline-flex; gap: 10px; align-items: center; }
     body { margin: 0 }
     main { max-width: 65rem; margin: auto; padding: 0 clamp(1rem, 6vw, 3.9rem) 3rem }
     header {
@@ -132,12 +143,31 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
       <dl id="detail-readings"></dl>
       <dl class="room-info">
         <div><dt data-text="status">Sensor status</dt><dd id="room-summary"></dd></div>
+        <div id="room-transport-row" hidden><dt data-text="transport">Connection</dt><dd id="room-transport"></dd></div>
         <div><dt data-text="lastSeen">Last seen</dt><dd id="room-last-seen"></dd></div>
         <div><dt data-text="checkIn">Last check-in</dt><dd id="room-check-in"></dd></div>
       </dl>
       <p class="estimate" data-text="estimate">Pulse, breathing, and distance are radar estimates.</p>
+      <a id="room-ops-link" href="#operations" data-text="operations" hidden>Diagnostics</a>
+    </section>
+    <section id="operations" hidden aria-labelledby="ops-title">
+      <a href="#" data-text="rooms">All rooms</a>
+      <h1 id="ops-title" tabindex="-1" data-text="operations">Diagnostics</h1>
+      <p id="ops-status" role="status"></p>
+      <section class="ops-panel"><h2 data-text="paths">Room connections</h2><div class="ops-scroll" id="ops-rooms"></div></section>
+      <section class="ops-panel"><h2 data-text="relayHealth">Relay health</h2><div class="ops-scroll" id="ops-relays"></div></section>
+      <section class="ops-panel"><h2 data-text="history">24-hour history</h2>
+        <label class="ops-select"><span data-text="room">Room</span><select id="ops-history-room"></select></label>
+        <p id="ops-history-status" role="status"></p>
+        <button type="button" id="ops-clock-sync" data-text="useClock" hidden>Use this device’s clock</button>
+        <div id="ops-history-chart" class="ops-history" aria-hidden="true"></div>
+        <details><summary data-text="hourly">Hourly data</summary><div class="ops-scroll" id="ops-history-table"></div></details>
+      </section>
+      <section class="ops-panel"><h2 data-text="firmware">Firmware and recovery</h2><div class="ops-scroll" id="ops-firmware"></div></section>
+      <section class="ops-panel"><h2 data-text="changes">Recent connection changes</h2><div class="ops-scroll" id="ops-changes"></div></section>
     </section>
     <footer>
+      <a id="ops-link" href="#operations" data-text="operations" hidden>Diagnostics</a>
       <select id="language" aria-label="Language" disabled>
         <option value="en" lang="en">English</option>
         <option value="ro" lang="ro">Română</option>
@@ -154,16 +184,40 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
         language: 'Language', rooms: 'All rooms', status: 'Sensor status', lastSeen: 'Last seen',
         checkIn: 'Last check-in', estimate: 'Pulse, breathing, and distance are radar estimates.',
         pulse: 'Pulse', breathing: 'Breathing', distance: 'Distance', bpm: 'bpm', breaths: 'breaths/min',
+        transport: 'Connection', viaRelay: name => 'ESP-NOW via ' + name,
         checked: 'Checked in', reconnecting: 'Reconnecting · showing last update', waiting: 'Waiting for monitor',
         languageError: 'Could not change the language. Try again.',
+        operations: 'Diagnostics', paths: 'Room connections', relayHealth: 'Relay health', room: 'Room',
+        history: '24-hour history', hourly: 'Hourly data', firmware: 'Firmware and recovery', changes: 'Recent connection changes',
+        heartbeat: 'Last heartbeat', radar: 'Last radar reading', sample: 'Last sample', signal: 'Wi-Fi signal', reason: 'Reason',
+        relay: 'Relay', build: 'Installed build', changed: 'Last confirmed change', recovery: 'Recovery',
+        offline: 'Offline', occupied: 'Occupied', outage: 'Outage', observed: 'Observed', hour: 'Hour starting',
+        clockWaiting: 'Waiting for the monitor clock to sync.', useClock: 'Use this device’s clock', dashboardClock: 'History uses the dashboard device’s clock.', unavailable: 'Diagnostics are temporarily unavailable.',
+        noHistory: 'No history recorded yet.', time: 'Time', alertsOn: 'Telegram outage alerts enabled', alertsOff: 'Telegram outage alerts inactive', alertFailed: 'Telegram did not confirm the last alert.',
+        radarRecovery: 'Wi-Fi OTA · setup hotspot · USB', panelRecovery: 'Tailscale OTA · USB',
+        noChange: 'No later build observed', dns: 'Sensor address unavailable', http: 'Sensor dashboard unreachable',
+        login: 'Dashboard login required', wifi: 'Touchscreen Wi-Fi disconnected', radarReason: 'Radar reading unavailable',
+        'relay-expired': 'Bedroom relay sample expired', 'relay-switch': 'Fresh sample selected from another relay',
         online: (count, total) => count + ' of ' + total + ' online'
       },
       ro: {
         language: 'Limbă', rooms: 'Toate camerele', status: 'Stare senzor', lastSeen: 'Ultima prezență',
         checkIn: 'Ultimul răspuns', estimate: 'Pulsul, respirația și distanța sunt estimate de radar.',
         pulse: 'Puls', breathing: 'Respirație', distance: 'Distanță', bpm: 'bătăi/min', breaths: 'resp./min',
+        transport: 'Conexiune', viaRelay: name => 'ESP-NOW prin ' + name,
         checked: 'Ultimul răspuns', reconnecting: 'Reconectare · ultima actualizare', waiting: 'Se așteaptă monitorul',
         languageError: 'Limba nu a putut fi schimbată. Încearcă din nou.',
+        operations: 'Diagnostic', paths: 'Conexiunile camerelor', relayHealth: 'Starea releelor', room: 'Cameră',
+        history: 'Istoric pe 24 de ore', hourly: 'Date orare', firmware: 'Firmware și recuperare', changes: 'Schimbări recente ale conexiunii',
+        heartbeat: 'Ultimul răspuns', radar: 'Ultima citire radar', sample: 'Ultimul eșantion', signal: 'Semnal Wi-Fi', reason: 'Motiv',
+        relay: 'Releu', build: 'Versiune instalată', changed: 'Ultima schimbare confirmată', recovery: 'Recuperare',
+        offline: 'Deconectat', occupied: 'Ocupată', outage: 'Deconectare', observed: 'Monitorizat', hour: 'Ora de început',
+        clockWaiting: 'Se așteaptă sincronizarea ceasului.', useClock: 'Folosește ceasul acestui dispozitiv', dashboardClock: 'Istoricul folosește ceasul dispozitivului cu tabloul de bord.', unavailable: 'Diagnosticul este temporar indisponibil.',
+        noHistory: 'Nu există încă date de istoric.', time: 'Oră', alertsOn: 'Alerte Telegram active', alertsOff: 'Alerte Telegram inactive', alertFailed: 'Telegram nu a confirmat ultima alertă.',
+        radarRecovery: 'OTA Wi-Fi · punct de acces · USB', panelRecovery: 'OTA Tailscale · USB',
+        noChange: 'Nicio versiune ulterioară observată', dns: 'Adresa senzorului indisponibilă', http: 'Panoul senzorului inaccesibil',
+        login: 'Autentificare necesară', wifi: 'Ecranul s-a deconectat de la Wi-Fi', radarReason: 'Citire radar indisponibilă',
+        'relay-expired': 'Ultimul eșantion prin releu a expirat', 'relay-switch': 'Eșantion nou selectat de la alt releu',
         online: (count, total) => count + ' din ' + total + ' active'
       }
     };
@@ -173,6 +227,9 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
       {key: 'distance', unit: 'm', decimals: 1}
     ];
     let rooms = [];
+    let opsEnabled = false;
+    let operationsPending = false;
+    let lastHistoryAt = 0;
     let language = 'en';
     let savingLanguage = false;
     let refreshTimer;
@@ -249,19 +306,137 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
     function renderRoute(focus = false) {
       const match = location.hash.match(/^#room-([1-4])$/);
       const room = match ? rooms[Number(match[1]) - 1] : null;
-      byId('overview').hidden = Boolean(room);
+      const operations = opsEnabled && location.hash === '#operations';
+      byId('overview').hidden = Boolean(room) || operations;
       byId('detail').hidden = !room;
+      byId('operations').hidden = !operations;
+      byId('ops-link').hidden = !opsEnabled || operations;
+      byId('room-ops-link').hidden = !opsEnabled;
+      if (operations) refreshOperations();
       if (room) {
         const display = room.display || room;
         byId('room-title').textContent = display.name || room.name;
         updateState(byId('room-state'), room);
         updateMetrics(detailMetrics, room);
         byId('room-summary').textContent = display.help || display.summary || display.status;
+        byId('room-transport-row').hidden = !room.transport || room.transport === 'unavailable';
+        byId('room-transport').textContent = room.relay ? t('viaRelay')(room.relay) : 'Wi-Fi';
         byId('room-last-seen').textContent = display.lastSeen || '—';
         byId('room-check-in').textContent = display.checkIn;
       }
-      if (focus) byId(room ? 'room-title' : 'rooms-title').focus();
+      if (focus) byId(operations ? 'ops-title' : room ? 'room-title' : 'rooms-title').focus();
     }
+
+    function table(id, labels, rows) {
+      const result = element('table');
+      const heading = result.createTHead().insertRow();
+      for (const label of labels) {
+        const cell = element('th', '', t(label));
+        cell.scope = 'col';
+        heading.append(cell);
+      }
+      const body = result.createTBody();
+      for (const row of rows) {
+        const tr = body.insertRow();
+        for (const value of row) tr.insertCell().textContent = value ?? '—';
+      }
+      byId(id).replaceChildren(result);
+    }
+
+    const asAge = value => value == null ? '—' :
+      value < 60 ? value + ' s' : Math.floor(value / 60) + ' min';
+    const asSignal = value => value == null ? '—' : value + ' dBm';
+    const asTime = value => value ? new Date(value * 1000).toLocaleString(language === 'ro' ? 'ro-RO' : 'en-GB') : '—';
+    const asReason = reason => (reason === 'radar' ? t('radarReason') : t(reason)) || '—';
+    const asPath = path => path === 'Offline' ? t('offline') : path === 'Waiting' ? t('waiting') : path === 'Wi-Fi' ? path : t('viaRelay')(path);
+
+    async function jsonFrom(path) {
+      const response = await fetch(path, {cache: 'no-store', signal: AbortSignal.timeout(4500)});
+      if (!response.ok) throw new Error('Unreachable');
+      return response.json();
+    }
+
+    async function refreshHistory() {
+      const control = byId('ops-history-room');
+      const selected = control.value;
+      if (!selected || location.hash !== '#operations') return;
+      lastHistoryAt = Date.now();
+      try {
+        const data = await jsonFrom('/rooms/history?room=' + encodeURIComponent(selected));
+        if (selected !== control.value) return;
+        byId('ops-history-status').textContent = data.clockSynced ?
+          data.hours.some(hour => hour[1]) ? '' : t('noHistory') : t('clockWaiting');
+        byId('ops-history-chart').replaceChildren(...data.hours.map(([epoch, known, occupied, outage]) => {
+          const block = element('span');
+          block.dataset.state = !known ? 'unknown' : outage ? 'outage' : occupied ? 'occupied' : 'empty';
+          block.title = asTime(epoch) + ' · ' + t('occupied') + ' ' + occupied * 5 + ' min · ' + t('outage') + ' ' + outage * 5 + ' min';
+          return block;
+        }));
+        const labels = ['hour', 'observed', 'occupied', 'outage'];
+        if (data.vitals) labels.push('pulse', 'breathing');
+        table('ops-history-table', labels, data.hours.map(([epoch, known, occupied, outage, pulse, breathing]) => {
+          const row = [asTime(epoch), known * 5 + ' min', occupied * 5 + ' min', outage * 5 + ' min'];
+          if (data.vitals) row.push(pulse == null ? null : pulse + ' ' + t('bpm'), breathing == null ? null : breathing + ' ' + t('breaths'));
+          return row;
+        }));
+      } catch {
+        byId('ops-history-status').textContent = t('unavailable');
+      }
+    }
+
+    async function refreshOperations() {
+      if (operationsPending) return;
+      operationsPending = true;
+      try {
+        const data = await jsonFrom('/rooms/operations');
+        byId('ops-status').textContent = data.alertsEnabled
+          ? t('alertsOn') + (data.alertResult && data.alertResult !== 200 ? ' · ' + t('alertFailed') : '')
+          : t('alertsOff');
+        byId('ops-clock-sync').hidden = data.clockSynced;
+        if (data.clockSource === 'dashboard') byId('ops-status').textContent += ' · ' + t('dashboardClock');
+        table('ops-rooms', ['room', 'transport', 'heartbeat', 'radar', 'sample', 'signal', 'reason'],
+          data.rooms.map(row => [row.name, asPath(row.path), asAge(row.heartbeatAge), asAge(row.radarAge),
+            asAge(row.sampleAge), asSignal(row.rssi), asReason(row.reason)]));
+        table('ops-relays', ['relay', 'heartbeat', 'sample', 'signal'], data.relays.map(row =>
+          [row.name, asAge(row.heartbeatAge), asAge(row.sampleAge), asSignal(row.rssi)]));
+        table('ops-firmware', ['room', 'build', 'changed', 'recovery'], data.firmware.map(row =>
+          [row.name, row.build || '—', row.changeSeen ? asTime(row.changeSeen) : t('noChange'),
+            t(row.recovery === 'panel' ? 'panelRecovery' : 'radarRecovery')]));
+        table('ops-changes', ['time', 'room', 'transport', 'reason'], data.changes.map(([time, name, path, reason]) =>
+          [asTime(time), name, asPath(path), asReason(reason)]));
+        const control = byId('ops-history-room');
+        const selected = control.value;
+        control.replaceChildren(...data.rooms.map((room, index) => {
+          const option = element('option', '', room.name);
+          option.value = index + 1;
+          return option;
+        }));
+        if (selected) control.value = selected;
+        if (Date.now() - lastHistoryAt >= 60000) await refreshHistory();
+      } catch {
+        byId('ops-status').textContent = t('unavailable');
+      } finally {
+        operationsPending = false;
+      }
+    }
+
+    byId('ops-history-room').addEventListener('change', refreshHistory);
+    byId('ops-clock-sync').addEventListener('click', async () => {
+      const button = byId('ops-clock-sync');
+      button.disabled = true;
+      try {
+        const response = await fetch('/rooms/clock?epoch=' + Math.floor(Date.now() / 1000), {
+          method: 'POST', headers: {'X-Hearthbeat-Setup': '1'}, signal: AbortSignal.timeout(4500)
+        });
+        if (!response.ok) throw new Error('Clock update failed');
+        lastHistoryAt = 0;
+        await refreshOperations();
+      } catch {
+        byId('ops-history-status').textContent = t('unavailable');
+      } finally {
+        button.disabled = false;
+      }
+    });
 
     async function refresh() {
       clearTimeout(refreshTimer);
@@ -272,6 +447,7 @@ inline constexpr char ROOM_MONITOR_PAGE[] = R"html(<!doctype html>
         const data = await response.json();
         if (savingLanguage) return;
         rooms = data.rooms;
+        opsEnabled = Boolean(data.operations);
         applyLanguage(data.language);
         byId('language').disabled = false;
         const online = rooms.filter(room => room.online).length;

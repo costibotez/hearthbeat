@@ -1,0 +1,6 @@
+# Include hearthbeat-generic.yaml and apartment/radar-network.yaml before this package.
+hearthbeat_link:
+  role: relay
+  key: !secret hearthbeat_bridge_key
+  bedroom_mac: !secret hearthbeat_bedroom_mac
+  monitor_mac: !secret hearthbeat_monitor_mac

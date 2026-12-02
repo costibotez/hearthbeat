@@ -10,9 +10,9 @@ esphome:
   friendly_name: Hearthbeat Room Monitor
   build_path: ${monitor_build_dir}
   on_boot:
-    priority: 200
-    then:
-      - output.turn_on: panel_backlight
+    - priority: 200
+      then:
+        - output.turn_on: panel_backlight
 
 esp32:
   board: esp32dev

@@ -1,0 +1,33 @@
+# Include with hearthbeat-generic.yaml so the existing device identity and saved settings are reused.
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [hearthbeat_link]
+
+wifi:
+  reboot_timeout: 0s
+  power_save_mode: none
+  ap:
+    ap_timeout: 30s
+    channel: !secret hearthbeat_bridge_wifi_channel
+    password: !secret hearthbeat_bridge_recovery_password
+
+ota:
+  - platform: esphome
+    password: !secret hearthbeat_bridge_ota_password
+
+update:
+  - id: !extend fw_update
+    # Keep dashboard update checks pointed at the apartment build series.
+    source: ${apartment_manifest_url}
+
+sensor:
+  - platform: template
+    name: Last radar reading age
+    entity_category: diagnostic
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(last_radar_ms) == 0 ? NAN : float(millis() - id(last_radar_ms)) / 1000;

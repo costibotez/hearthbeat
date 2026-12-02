@@ -241,6 +241,12 @@ Create a local `hearthbeat-room-monitor.yaml` beside [example-room-monitor.yaml]
 
 Open `http://hearthbeat-room-monitor.local/rooms` on the home LAN for the password-protected browser view. For remote access, keep a [Tailscale subnet router](https://tailscale.com/docs/features/subnet-routers) online at home and approve a route to the monitor's LAN address. You can advertise a single `/32` route for the monitor. Then connect your phone or computer to Tailscale and open `http://<monitor-lan-ip>/rooms`.
 
+### Apartment relay and diagnostics
+
+The optional [apartment configuration](apartment/README.md) keeps direct Wi-Fi as the preferred route and lets the bedroom radar forward encrypted readings over ESP-NOW through a nearby Wi-Fi-connected radar. The example tries Bathroom, Room 2 and Kitchen in that order. Each configured relay needs the apartment firmware and a usable connection to the home network. Range and failover depend on placement and should be checked in the apartment.
+
+The touchscreen and its password-protected browser dashboard can show the current connection path, radar and relay check-ins, recent connection changes, and firmware and recovery information. The monitor stores 24 hours of occupancy and outage history at home. Pulse and breathing history are off by default. Telegram outage and recovery alerts are opt-in. The apartment guide covers setup, staged verification, Wi-Fi OTA and the recovery hotspot.
+
 ## Logging readings to a file
 
 Every 10 seconds the sensor writes a CSV line (`time, breaths/min, heart rate, distance cm`) to its log — handy for comparing with a pulse oximeter:

@@ -1,0 +1,44 @@
+# Include after the installed room-monitor configuration, including its Tailscale package.
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [hearthbeat_link]
+
+hearthbeat_link:
+  id: panel_bridge
+  role: monitor
+  key: !secret hearthbeat_bridge_key
+  relays:
+    - !secret hearthbeat_bathroom_mac
+    - !secret hearthbeat_room_2_mac
+    - !secret hearthbeat_kitchen_mac
+  on_sample:
+    - lambda: |-
+        static constexpr const char *relay_names[] = {"Bathroom", "Room 2", "Kitchen"};
+        static constexpr const char *relay_hosts[] = {"${room_3_host}", "${room_1_host}", "${room_4_host}"};
+        id(room_monitor).set_relay_sample(relay_names[sample.relay_index], relay_hosts[sample.relay_index],
+                                         sample.relay_ip, sample.presence_known, sample.occupied,
+                                         sample.pulse, sample.breathing,
+                                         sample.distance_cm, sample.summary.data(), sample.last_seen.data(),
+                                         sample.age_ms, hearthbeat_link::SAMPLE_TTL_MS);
+
+hearthbeat_room_monitor:
+  relay_host: ${room_2_host}
+  operations: true
+
+interval:
+  - interval: 2s
+    then:
+      - lambda: |-
+          id(panel_bridge).set_relay_ip(0, id(room_monitor).room_lan_ip("${room_3_host}"));
+          id(panel_bridge).set_relay_ip(1, id(room_monitor).room_lan_ip("${room_1_host}"));
+          id(panel_bridge).set_relay_ip(2, id(room_monitor).room_lan_ip("${room_4_host}"));
+          static constexpr const char *names[] = {"Bathroom", "Room 2", "Kitchen"};
+          for (size_t i = 0; i < 3; ++i) {
+            const auto health = id(panel_bridge).relay_health(i);
+            id(room_monitor).note_relay(i, names[i], health.heartbeat_age_ms, health.sample_age_ms,
+                                       health.source.radar_age_ms, health.source.build_hash,
+                                       health.source.build_time, health.rssi);
+          }
+          id(room_monitor).update_operations();
